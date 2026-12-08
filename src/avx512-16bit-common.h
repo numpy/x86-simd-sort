@@ -114,6 +114,20 @@ struct avx512_16bit_swizzle_ops {
 
         return vtype::cast_from(v1);
     }
+
+    template <typename vtype, int step>
+    X86_SIMD_SORT_FINLINE typename vtype::reg_t
+    cayley_step(typename vtype::reg_t reg)
+    {
+        __m512i v = vtype::cast_to(reg);
+        if constexpr ((step + 1) % 8 == 0) {
+            v = _mm512_shuffle_i64x2(v, v, 0x39);
+        }
+        else {
+            v = _mm512_alignr_epi8(v, v, 2);
+        }
+        return vtype::cast_from(v);
+    }
 };
 
 #endif // AVX512_16BIT_COMMON
