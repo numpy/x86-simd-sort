@@ -7,6 +7,21 @@
 
 #include <cmath>
 
+#if defined(XSS_USE_OPENMP) && defined(_OPENMP)
+#include "xss-common-includes.h"
+
+TEST(OpenMP, thread_limit)
+{
+    EXPECT_EQ(xss_thread_limit(nullptr, 32), 16);
+    EXPECT_EQ(xss_thread_limit("32", 48), 32);
+    EXPECT_EQ(xss_thread_limit("32", 4), 4);
+    EXPECT_EQ(xss_thread_limit("2", 8), 2);
+    for (const char *value : {"", "0", "-1", "8x", "2147483648"}) {
+        EXPECT_EQ(xss_thread_limit(value, 32), 16) << value;
+    }
+}
+#endif
+
 template <typename T>
 class simdsort : public ::testing::Test {
 public:
