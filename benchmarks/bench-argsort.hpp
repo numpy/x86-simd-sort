@@ -94,3 +94,9 @@ BENCH_BOTH(double)
 BENCH_BOTH(int32_t)
 BENCH_BOTH(uint32_t)
 BENCH_BOTH(float)
+
+MY_BENCHMARK_CAPTURE(simdargsort,
+                     int32_t,
+                     mostly_min_1m,
+                     1000000,
+                     std::string("mostly_min"));
