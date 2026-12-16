@@ -502,6 +502,13 @@ X86_SIMD_SORT_INLINE void argsort_(const type_t *arr,
     type_t biggest = vtype::type_min();
     arrsize_t pivot_index = argpartition_unrolled<vtype, argtype, 4>(
             arr, arg, left, right + 1, pivot, &smallest, &biggest);
+    // A minimum pivot leaves the entire range on the right. Split off the
+    // equal keys using the next integer, keeping the original pivot below.
+    if (std::is_integral_v<type_t> && pivot == smallest && pivot != biggest) {
+        const type_t next = next_value(pivot);
+        pivot_index = argpartition_unrolled<vtype, argtype, 4>(
+                arr, arg, left, right + 1, next, &smallest, &biggest);
+    }
 #ifdef XSS_COMPILE_OPENMP
     if (pivot != smallest) {
         bool parallel_left = (pivot_index - left) > task_threshold;
