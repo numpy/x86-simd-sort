@@ -109,6 +109,14 @@ struct zmm_vector<_Float16> {
     {
         return _mm512_min_ph(x, y);
     }
+    static reg_t mask_min(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_min_ph(src, k, x, y);
+    }
+    static reg_t mask_max(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_max_ph(src, k, x, y);
+    }
     static reg_t permutexvar(__m512i idx, reg_t zmm)
     {
         return _mm512_permutexvar_ph(idx, zmm);

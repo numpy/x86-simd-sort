@@ -597,6 +597,18 @@ struct avx2_32bit_swizzle_ops {
 
         return vtype::cast_from(v1);
     }
+
+    template <typename vtype, uint64_t mask>
+    X86_SIMD_SORT_INLINE typename vtype::reg_t
+    merge_mask(typename vtype::reg_t reg, typename vtype::reg_t other)
+    {
+        if constexpr (std::is_same_v<typename vtype::type_t, float>) {
+            return _mm256_blend_ps(reg, other, static_cast<int>(mask));
+        }
+        else {
+            return _mm256_blend_epi32(reg, other, static_cast<int>(mask));
+        }
+    }
 };
 
 #endif // AVX2_QSORT_32BIT

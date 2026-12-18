@@ -600,9 +600,7 @@ struct avx2_64bit_swizzle_ops {
     {
         __m256i v = vtype::cast_to(reg);
 
-        if constexpr (scale == 2) {
-            v = _mm256_permute4x64_epi64(v, 0b10110001);
-        }
+        if constexpr (scale == 2) { v = _mm256_shuffle_epi32(v, 0b01001110); }
         else if constexpr (scale == 4) {
             v = _mm256_permute4x64_epi64(v, 0b01001110);
         }
@@ -646,6 +644,21 @@ struct avx2_64bit_swizzle_ops {
         }
 
         return vtype::cast_from(_mm256_castpd_si256(v1));
+    }
+
+    template <typename vtype, uint64_t mask>
+    X86_SIMD_SORT_INLINE typename vtype::reg_t
+    merge_mask(typename vtype::reg_t reg, typename vtype::reg_t other)
+    {
+        if constexpr (std::is_same_v<typename vtype::type_t, double>) {
+            return _mm256_blend_pd(reg, other, static_cast<int>(mask));
+        }
+        else {
+            constexpr int mask32 = ((mask & 1ull) ? 0x03 : 0)
+                    | ((mask & 2ull) ? 0x0C : 0) | ((mask & 4ull) ? 0x30 : 0)
+                    | ((mask & 8ull) ? 0xC0 : 0);
+            return _mm256_blend_epi32(reg, other, mask32);
+        }
     }
 };
 

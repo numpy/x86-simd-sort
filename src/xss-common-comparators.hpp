@@ -66,6 +66,29 @@ struct Comparator {
         }
     }
 
+    template <uint64_t hi_mask>
+    X86_SIMD_SORT_FINLINE reg_t cmp_merge_internal(reg_t swap, reg_t v)
+    {
+        if constexpr (vtype::vec_type == simd_type::AVX512) {
+            const auto k = static_cast<opmask_t>(hi_mask);
+            if constexpr (descend) {
+                reg_t hi = vtype::max(swap, v);
+                return vtype::mask_min(hi, k, swap, v);
+            }
+            else {
+                reg_t lo = vtype::min(swap, v);
+                return vtype::mask_max(lo, k, swap, v);
+            }
+        }
+        else {
+            COEX<false>(swap, v);
+            constexpr uint64_t lo_mask
+                    = (~hi_mask) & ((1ull << vtype::numlanes) - 1ull);
+            return vtype::swizzle_ops::template merge_mask<vtype, lo_mask>(
+                    v, swap);
+        }
+    }
+
     // Returns a vector of values that would be sorted as far right as possible
     // For ascending order, this is the maximum possible value
     X86_SIMD_SORT_FINLINE reg_t rightmostPossibleVec()

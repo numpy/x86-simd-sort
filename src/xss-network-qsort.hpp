@@ -52,6 +52,29 @@ X86_SIMD_SORT_FINLINE void bitonic_sort_n_vec(reg_t *regs)
  * merge_n<8>   = [a,a,a,a,b,b,b,b]
  */
 
+constexpr uint64_t standard_hi_mask(int numlanes, int scale)
+{
+    int half = scale / 2;
+    uint64_t mask = 0;
+    for (int i = 0; i < numlanes; i++) {
+        if ((i % scale) >= half) { mask |= (1ull << i); }
+    }
+    return mask;
+}
+
+constexpr uint64_t alternating_hi_mask(int numlanes, int numPer, int scale)
+{
+    int half = scale / 2;
+    uint64_t mask = 0;
+    for (int i = 0; i < numlanes; i++) {
+        int outer_block = i / numPer;
+        bool in_upper_half = ((i % scale) >= half);
+        bool is_desc_block = ((outer_block & 1) != 0);
+        if (in_upper_half != is_desc_block) { mask |= (1ull << i); }
+    }
+    return mask;
+}
+
 template <typename vtype,
           typename comparator,
           int numVecs,
@@ -66,6 +89,7 @@ X86_SIMD_SORT_FINLINE void internal_merge_n_vec(typename vtype::reg_t *reg)
         return;
     }
     else {
+        constexpr uint64_t hi_mask = standard_hi_mask(vtype::numlanes, scale);
         if constexpr (first) {
             // Use reverse then merge
             X86_SIMD_SORT_UNROLL_LOOP(64)
@@ -73,8 +97,7 @@ X86_SIMD_SORT_FINLINE void internal_merge_n_vec(typename vtype::reg_t *reg)
                 reg_t &v = reg[i];
                 reg_t rev = swizzle::template reverse_n<vtype, scale>(v);
                 // Mirrored pairs are compared in both lane orders before merging.
-                comparator::template COEX<false>(rev, v);
-                v = swizzle::template merge_n<vtype, scale>(v, rev);
+                v = comparator::template cmp_merge_internal<hi_mask>(rev, v);
             }
         }
         else {
@@ -83,8 +106,7 @@ X86_SIMD_SORT_FINLINE void internal_merge_n_vec(typename vtype::reg_t *reg)
             for (int i = 0; i < numVecs; i++) {
                 reg_t &v = reg[i];
                 reg_t swap = swizzle::template swap_n<vtype, scale>(v);
-                comparator::template COEX<false>(swap, v);
-                v = swizzle::template merge_n<vtype, scale>(v, swap);
+                v = comparator::template cmp_merge_internal<hi_mask>(swap, v);
             }
         }
         internal_merge_n_vec<vtype, comparator, numVecs, scale / 2, false>(reg);
@@ -94,7 +116,35 @@ X86_SIMD_SORT_FINLINE void internal_merge_n_vec(typename vtype::reg_t *reg)
 template <typename vtype,
           typename comparator,
           int numVecs,
+          int numPer,
+          int scale>
+X86_SIMD_SORT_FINLINE void internal_merge_n_vec_alt(typename vtype::reg_t *reg)
+{
+    using reg_t = typename vtype::reg_t;
+    using swizzle = typename vtype::swizzle_ops;
+    if constexpr (scale <= 1) {
+        UNUSED(reg);
+        return;
+    }
+    else {
+        constexpr uint64_t hi_mask
+                = alternating_hi_mask(vtype::numlanes, numPer, scale);
+        X86_SIMD_SORT_UNROLL_LOOP(64)
+        for (int i = 0; i < numVecs; i++) {
+            reg_t &v = reg[i];
+            reg_t swap = swizzle::template swap_n<vtype, scale>(v);
+            v = comparator::template cmp_merge_internal<hi_mask>(swap, v);
+        }
+        internal_merge_n_vec_alt<vtype, comparator, numVecs, numPer, scale / 2>(
+                reg);
+    }
+}
+
+template <typename vtype,
+          typename comparator,
+          int numVecs,
           int scale,
+          bool use_alt = false,
           typename reg_t = typename vtype::reg_t>
 X86_SIMD_SORT_FINLINE void merge_substep_n_vec(reg_t *regs)
 {
@@ -104,10 +154,15 @@ X86_SIMD_SORT_FINLINE void merge_substep_n_vec(reg_t *regs)
         return;
     }
 
-    // Reverse upper half of vectors
+    // Reverse (or swap when alternating blocks are already bitonic) upper half
     X86_SIMD_SORT_UNROLL_LOOP(64)
     for (int i = numVecs / 2; i < numVecs; i++) {
-        regs[i] = swizzle::template reverse_n<vtype, scale>(regs[i]);
+        if constexpr (use_alt) {
+            regs[i] = swizzle::template swap_n<vtype, scale>(regs[i]);
+        }
+        else {
+            regs[i] = swizzle::template reverse_n<vtype, scale>(regs[i]);
+        }
     }
     // Do compare exchanges
     X86_SIMD_SORT_UNROLL_LOOP(64)
@@ -115,29 +170,37 @@ X86_SIMD_SORT_FINLINE void merge_substep_n_vec(reg_t *regs)
         comparator::COEX(regs[i], regs[numVecs - 1 - i]);
     }
 
-    merge_substep_n_vec<vtype, comparator, numVecs / 2, scale>(regs);
-    merge_substep_n_vec<vtype, comparator, numVecs / 2, scale>(regs
-                                                               + numVecs / 2);
+    merge_substep_n_vec<vtype, comparator, numVecs / 2, scale, use_alt>(regs);
+    merge_substep_n_vec<vtype, comparator, numVecs / 2, scale, use_alt>(
+            regs + numVecs / 2);
 }
 
 template <typename vtype,
           typename comparator,
           int numVecs,
           int scale,
+          bool use_alt = false,
           typename reg_t = typename vtype::reg_t>
 X86_SIMD_SORT_FINLINE void merge_step_n_vec(reg_t *regs)
 {
     // Do cross vector merges
-    merge_substep_n_vec<vtype, comparator, numVecs, scale>(regs);
+    merge_substep_n_vec<vtype, comparator, numVecs, scale, use_alt>(regs);
 
     // Do internal vector merges
-    internal_merge_n_vec<vtype, comparator, numVecs, scale>(regs);
+    if constexpr (use_alt) {
+        internal_merge_n_vec_alt<vtype, comparator, numVecs, scale, scale>(
+                regs);
+    }
+    else {
+        internal_merge_n_vec<vtype, comparator, numVecs, scale>(regs);
+    }
 }
 
 template <typename vtype,
           typename comparator,
           int numVecs,
           int numPer = 2,
+          bool use_alt = false,
           typename reg_t = typename vtype::reg_t>
 X86_SIMD_SORT_FINLINE void merge_n_vec(reg_t *regs)
 {
@@ -146,8 +209,8 @@ X86_SIMD_SORT_FINLINE void merge_n_vec(reg_t *regs)
         return;
     }
     else {
-        merge_step_n_vec<vtype, comparator, numVecs, numPer>(regs);
-        merge_n_vec<vtype, comparator, numVecs, numPer * 2>(regs);
+        merge_step_n_vec<vtype, comparator, numVecs, numPer, use_alt>(regs);
+        merge_n_vec<vtype, comparator, numVecs, numPer * 2, use_alt>(regs);
     }
 }
 
@@ -162,8 +225,16 @@ X86_SIMD_SORT_FINLINE void sort_vectors(reg_t *vecs)
      */
     bitonic_sort_n_vec<vtype, comparator, numVecs>(vecs);
 
+    // For 16-bit integer/emulated-fp16 AVX-512 (32 lanes), alternating-direction
+    // merges replace vpermw reversals (2 Port-5 uops + constant loads) with
+    // 0-constant vprold/vpshufd/vshufi64x2 swaps. Keep 4-mask for 32/64-bit,
+    // native _Float16 (higher vminph/vmaxph latency, small threshold=128), and
+    // single-vector 16-bit to avoid opmask setup overhead.
+    constexpr bool is_fp = xss::fp::is_floating_point_v<typename vtype::type_t>;
+    constexpr bool use_alt = (vtype::numlanes == 32 && numVecs >= 2 && !is_fp);
+
     // Merge the vectors using bitonic merging networks
-    merge_n_vec<vtype, comparator, numVecs>(vecs);
+    merge_n_vec<vtype, comparator, numVecs, 2, use_alt>(vecs);
 }
 
 template <typename vtype,
