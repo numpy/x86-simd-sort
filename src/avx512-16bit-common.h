@@ -13,14 +13,7 @@ struct avx512_16bit_swizzle_ops {
     {
         __m512i v = vtype::cast_to(reg);
 
-        if constexpr (scale == 2) {
-            constexpr static uint16_t arr[]
-                    = {1,  0,  3,  2,  5,  4,  7,  6,  9,  8,  11,
-                       10, 13, 12, 15, 14, 17, 16, 19, 18, 21, 20,
-                       23, 22, 25, 24, 27, 26, 29, 28, 31, 30};
-            __m512i mask = _mm512_loadu_si512(arr);
-            v = _mm512_permutexvar_epi16(mask, v);
-        }
+        if constexpr (scale == 2) { v = _mm512_rol_epi32(v, 16); }
         else if constexpr (scale == 4) {
             v = _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0b10110001);
         }

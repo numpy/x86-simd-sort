@@ -120,6 +120,14 @@ struct zmm_vector<float16> {
     {
         return _mm512_mask_mov_epi16(x, ge(x, y), y);
     }
+    static reg_t mask_min(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_mov_epi16(src, k, min(x, y));
+    }
+    static reg_t mask_max(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_mov_epi16(src, k, max(x, y));
+    }
     static reg_t permutexvar(__m512i idx, reg_t zmm)
     {
         return _mm512_permutexvar_epi16(idx, zmm);
@@ -283,6 +291,14 @@ struct zmm_vector<int16_t> {
     {
         return _mm512_min_epi16(x, y);
     }
+    static reg_t mask_min(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_min_epi16(src, k, x, y);
+    }
+    static reg_t mask_max(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_max_epi16(src, k, x, y);
+    }
     static reg_t permutexvar(__m512i idx, reg_t zmm)
     {
         return _mm512_permutexvar_epi16(idx, zmm);
@@ -425,6 +441,14 @@ struct zmm_vector<uint16_t> {
     static reg_t min(reg_t x, reg_t y)
     {
         return _mm512_min_epu16(x, y);
+    }
+    static reg_t mask_min(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_min_epu16(src, k, x, y);
+    }
+    static reg_t mask_max(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_max_epu16(src, k, x, y);
     }
     static reg_t permutexvar(__m512i idx, reg_t zmm)
     {
