@@ -647,6 +647,31 @@ struct avx2_64bit_swizzle_ops {
 
         return vtype::cast_from(_mm256_castpd_si256(v1));
     }
+
+    template <typename vtype, int step>
+    X86_SIMD_SORT_FINLINE typename vtype::reg_t
+    cayley_step(typename vtype::reg_t reg)
+    {
+        if constexpr (std::is_same_v<typename vtype::type_t, double>) {
+            if constexpr (step == 1) {
+                return _mm256_permute2f128_pd(reg, reg, 0x01);
+            }
+            else {
+                return _mm256_permute_pd(reg, 0b0101);
+            }
+        }
+        else {
+            __m256i v = vtype::cast_to(reg);
+            if constexpr (step == 1) {
+                v = _mm256_permute2x128_si256(v, v, 0x01);
+            }
+            else {
+                v = _mm256_castpd_si256(
+                        _mm256_permute_pd(_mm256_castsi256_pd(v), 0b0101));
+            }
+            return vtype::cast_from(v);
+        }
+    }
 };
 
 #endif // AVX2_QSORT_32BIT

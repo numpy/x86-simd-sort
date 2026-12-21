@@ -76,6 +76,22 @@ struct Comparator {
         }
     }
 
+    X86_SIMD_SORT_FINLINE reg_t leftmost_vec(reg_t a, reg_t b)
+    {
+        if constexpr (descend) { return vtype::max(a, b); }
+        else {
+            return vtype::min(a, b);
+        }
+    }
+
+    X86_SIMD_SORT_FINLINE reg_t rightmost_vec(reg_t a, reg_t b)
+    {
+        if constexpr (descend) { return vtype::min(a, b); }
+        else {
+            return vtype::max(a, b);
+        }
+    }
+
     // Returns the value that would be leftmost of the two when sorted
     // For ascending order, that is the smaller value
     X86_SIMD_SORT_FINLINE type_t leftmost(type_t smaller, type_t larger)

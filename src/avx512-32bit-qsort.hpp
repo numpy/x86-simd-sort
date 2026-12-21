@@ -663,6 +663,30 @@ struct avx512_32bit_swizzle_ops {
 
         return vtype::cast_from(v1);
     }
+
+    template <typename vtype, int step>
+    X86_SIMD_SORT_FINLINE typename vtype::reg_t
+    cayley_step(typename vtype::reg_t reg)
+    {
+        if constexpr (std::is_same_v<typename vtype::type_t, float>) {
+            if constexpr ((step + 1) % 4 == 0) {
+                return _mm512_shuffle_f32x4(reg, reg, 0x39);
+            }
+            else {
+                return _mm512_permute_ps(reg, 0x39);
+            }
+        }
+        else {
+            __m512i v = vtype::cast_to(reg);
+            if constexpr ((step + 1) % 4 == 0) {
+                v = _mm512_shuffle_i32x4(v, v, 0x39);
+            }
+            else {
+                v = _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0x39);
+            }
+            return vtype::cast_from(v);
+        }
+    }
 };
 
 #endif //AVX512_QSORT_32BIT

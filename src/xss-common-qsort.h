@@ -562,7 +562,235 @@ static void qsort_(type_t *arr,
 #endif
 }
 
+template <typename vtype, typename comparator, int scale = vtype::numlanes>
+X86_SIMD_SORT_FINLINE typename vtype::reg_t
+broadcast_rightmost(typename vtype::reg_t v)
+{
+    if constexpr (scale <= 1) { return v; }
+    else {
+        typename vtype::reg_t swapped
+                = vtype::swizzle_ops::template swap_n<vtype, scale>(v);
+        v = comparator::rightmost_vec(v, swapped);
+        return broadcast_rightmost<vtype, comparator, scale / 2>(v);
+    }
+}
+
+template <typename vtype, typename comparator, int step = 0>
+X86_SIMD_SORT_FINLINE void cayley_halver(typename vtype::reg_t &r0,
+                                         typename vtype::reg_t &c)
+{
+    comparator::COEX(r0, c);
+    if constexpr (step + 1 < vtype::numlanes) {
+        r0 = vtype::swizzle_ops::template cayley_step<vtype, step>(r0);
+        cayley_halver<vtype, comparator, step + 1>(r0, c);
+    }
+}
+
+template <typename vtype, typename comparator>
+X86_SIMD_SORT_FINLINE bool any_left_of(typename vtype::reg_t v,
+                                       typename vtype::reg_t thresh)
+{
+    return !vtype::all_false(
+            vtype::knot_opmask(comparator::PartitionComparator(v, thresh)));
+}
+
 template <typename vtype, typename comparator, typename type_t>
+X86_SIMD_SORT_FINLINE void merge_1vec_if_hit(typename vtype::reg_t &r0,
+                                             typename vtype::reg_t &thresh,
+                                             typename vtype::reg_t c,
+                                             type_t *dst)
+{
+    if (any_left_of<vtype, comparator>(c, thresh)) {
+        cayley_halver<vtype, comparator>(r0, c);
+        vtype::storeu(dst, c);
+        thresh = broadcast_rightmost<vtype, comparator>(r0);
+    }
+}
+
+template <typename vtype, typename comparator, typename type_t>
+X86_SIMD_SORT_FINLINE void merge_2vec_if_hit(typename vtype::reg_t &t0,
+                                             typename vtype::reg_t &t1,
+                                             typename vtype::reg_t &thresh,
+                                             typename vtype::reg_t c,
+                                             type_t *dst)
+{
+    if (any_left_of<vtype, comparator>(c, thresh)) {
+        cayley_halver<vtype, comparator>(t0, c);
+        cayley_halver<vtype, comparator>(t1, c);
+        vtype::storeu(dst, c);
+        thresh = broadcast_rightmost<vtype, comparator>(t1);
+    }
+}
+
+/*
+ * In-place streaming selection of the leftmost L (1 vector) elements using a
+ * zero-blend Cayley halver. Returns false and leaves arr as a valid
+ * permutation if the hit rate indicates an adversarial distribution.
+ */
+template <typename vtype, typename comparator, typename type_t>
+X86_SIMD_SORT_INLINE bool cayley_qselect_1vec(type_t *arr, arrsize_t n)
+{
+    using reg_t = typename vtype::reg_t;
+    constexpr arrsize_t L = vtype::numlanes;
+
+    reg_t r0 = vtype::loadu(arr);
+    // Seed with the tail vector so reverse-sorted inputs converge immediately.
+    {
+        reg_t tail = vtype::loadu(arr + n - L);
+        cayley_halver<vtype, comparator>(r0, tail);
+        vtype::storeu(arr + n - L, tail);
+    }
+
+    reg_t thresh = broadcast_rightmost<vtype, comparator>(r0);
+    const arrsize_t scan_end = n - L;
+    arrsize_t i = L;
+    arrsize_t post_warmup_hits = 0;
+    arrsize_t batches = 0;
+    constexpr arrsize_t warmup_batches = 2 * L;
+    constexpr arrsize_t min_bail_hits = (3 * L) / 2;
+
+    for (; i + 3 * L <= scan_end; i += 3 * L) {
+        ++batches;
+        reg_t c1 = vtype::loadu(arr + i);
+        reg_t c2 = vtype::loadu(arr + i + L);
+        reg_t c3 = vtype::loadu(arr + i + 2 * L);
+        reg_t m = comparator::leftmost_vec(c1,
+                                           comparator::leftmost_vec(c2, c3));
+        if (UNLIKELY((any_left_of<vtype, comparator>(m, thresh)))) {
+            merge_1vec_if_hit<vtype, comparator>(r0, thresh, c1, arr + i);
+            merge_1vec_if_hit<vtype, comparator>(r0, thresh, c2, arr + i + L);
+            merge_1vec_if_hit<vtype, comparator>(
+                    r0, thresh, c3, arr + i + 2 * L);
+            if (batches > warmup_batches) {
+                ++post_warmup_hits;
+                if (UNLIKELY(post_warmup_hits >= min_bail_hits
+                             && post_warmup_hits * 2
+                                     > (batches - warmup_batches))) {
+                    vtype::storeu(arr, r0);
+                    return false;
+                }
+            }
+        }
+    }
+    for (; i + L <= scan_end; i += L) {
+        reg_t c1 = vtype::loadu(arr + i);
+        if (UNLIKELY((any_left_of<vtype, comparator>(c1, thresh)))) {
+            cayley_halver<vtype, comparator>(r0, c1);
+            vtype::storeu(arr + i, c1);
+            thresh = broadcast_rightmost<vtype, comparator>(r0);
+        }
+    }
+    reg_t regs[1] = {r0};
+    sort_vectors<vtype, comparator, 1>(regs);
+    vtype::storeu(arr, regs[0]);
+
+    for (; i < scan_end; ++i) {
+        if (UNLIKELY(comparator::STDSortComparator(arr[i], arr[L - 1]))) {
+            std::swap(arr[i], arr[L - 1]);
+            for (arrsize_t j = L - 1;
+                 j > 0 && comparator::STDSortComparator(arr[j], arr[j - 1]);
+                 --j) {
+                std::swap(arr[j], arr[j - 1]);
+            }
+        }
+    }
+    return true;
+}
+
+/*
+ * In-place streaming selection of the leftmost 2*L elements maintaining the
+ * invariant leftmost(t0..t0) <= rightmost(t0) <= leftmost(t1).
+ */
+template <typename vtype, typename comparator, typename type_t>
+X86_SIMD_SORT_INLINE bool cayley_qselect_2vec(type_t *arr, arrsize_t n)
+{
+    using reg_t = typename vtype::reg_t;
+    constexpr arrsize_t L = vtype::numlanes;
+
+    reg_t t0 = vtype::loadu(arr);
+    reg_t t1 = vtype::loadu(arr + L);
+    cayley_halver<vtype, comparator>(t0, t1);
+    {
+        reg_t s0 = vtype::loadu(arr + n - 2 * L);
+        reg_t s1 = vtype::loadu(arr + n - L);
+        cayley_halver<vtype, comparator>(t0, s0);
+        cayley_halver<vtype, comparator>(t1, s0);
+        cayley_halver<vtype, comparator>(t0, s1);
+        cayley_halver<vtype, comparator>(t1, s1);
+        vtype::storeu(arr + n - 2 * L, s0);
+        vtype::storeu(arr + n - L, s1);
+    }
+
+    reg_t thresh = broadcast_rightmost<vtype, comparator>(t1);
+    const arrsize_t scan_end = n - 2 * L;
+    arrsize_t i = 2 * L;
+    arrsize_t post_warmup_hits = 0;
+    arrsize_t batches = 0;
+    constexpr arrsize_t warmup_batches = 4 * L;
+    constexpr arrsize_t min_bail_hits = 2 * L;
+
+    for (; i + 4 * L <= scan_end; i += 4 * L) {
+        ++batches;
+        reg_t c0 = vtype::loadu(arr + i);
+        reg_t c1 = vtype::loadu(arr + i + L);
+        reg_t c2 = vtype::loadu(arr + i + 2 * L);
+        reg_t c3 = vtype::loadu(arr + i + 3 * L);
+        reg_t m = comparator::leftmost_vec(comparator::leftmost_vec(c0, c1),
+                                           comparator::leftmost_vec(c2, c3));
+        if (UNLIKELY((any_left_of<vtype, comparator>(m, thresh)))) {
+            merge_2vec_if_hit<vtype, comparator>(t0, t1, thresh, c0, arr + i);
+            merge_2vec_if_hit<vtype, comparator>(
+                    t0, t1, thresh, c1, arr + i + L);
+            merge_2vec_if_hit<vtype, comparator>(
+                    t0, t1, thresh, c2, arr + i + 2 * L);
+            merge_2vec_if_hit<vtype, comparator>(
+                    t0, t1, thresh, c3, arr + i + 3 * L);
+            if (batches > warmup_batches) {
+                ++post_warmup_hits;
+                if (UNLIKELY(post_warmup_hits >= min_bail_hits
+                             && post_warmup_hits * 2
+                                     > (batches - warmup_batches))) {
+                    vtype::storeu(arr, t0);
+                    vtype::storeu(arr + L, t1);
+                    return false;
+                }
+            }
+        }
+    }
+    for (; i + L <= scan_end; i += L) {
+        reg_t c = vtype::loadu(arr + i);
+        if (UNLIKELY((any_left_of<vtype, comparator>(c, thresh)))) {
+            cayley_halver<vtype, comparator>(t0, c);
+            cayley_halver<vtype, comparator>(t1, c);
+            vtype::storeu(arr + i, c);
+            thresh = broadcast_rightmost<vtype, comparator>(t1);
+        }
+    }
+
+    reg_t r0[1] = {t0};
+    reg_t r1[1] = {t1};
+    sort_vectors<vtype, comparator, 1>(r0);
+    sort_vectors<vtype, comparator, 1>(r1);
+    vtype::storeu(arr, r0[0]);
+    vtype::storeu(arr + L, r1[0]);
+
+    for (; i < scan_end; ++i) {
+        if (UNLIKELY(comparator::STDSortComparator(arr[i], arr[2 * L - 1]))) {
+            std::swap(arr[i], arr[2 * L - 1]);
+            for (arrsize_t j = 2 * L - 1;
+                 j > 0 && comparator::STDSortComparator(arr[j], arr[j - 1]);
+                 --j) {
+                std::swap(arr[j], arr[j - 1]);
+            }
+        }
+    }
+    return true;
+}
+
+template <typename vtype,
+          typename comparator,
+          typename type_t,
+          bool allow_stream = true>
 X86_SIMD_SORT_INLINE void qselect_(type_t *arr,
                                    arrsize_t pos,
                                    arrsize_t left,
@@ -584,10 +812,29 @@ X86_SIMD_SORT_INLINE void qselect_(type_t *arr,
     /*
      * Base case: use bitonic networks to sort arrays <= vtype::network_sort_threshold
      */
-    if (right + 1 - left <= vtype::network_sort_threshold) {
-        sort_n<vtype, comparator, vtype::network_sort_threshold>(
-                arr + left, (int32_t)(right + 1 - left));
+    const arrsize_t n = right + 1 - left;
+    if (n <= vtype::network_sort_threshold) {
+        sort_n<vtype, comparator, vtype::network_sort_threshold>(arr + left,
+                                                                 (int32_t)n);
         return;
+    }
+
+    if constexpr (allow_stream) {
+        const arrsize_t rel_k = pos - left;
+        constexpr arrsize_t L = vtype::numlanes;
+        constexpr arrsize_t min_n_1vec = (L >= 32) ? 2048 : 1024;
+        if (n >= min_n_1vec && rel_k < L) {
+            if (cayley_qselect_1vec<vtype, comparator>(arr + left, n)) {
+                return;
+            }
+        }
+        else if constexpr (L <= 16) {
+            if (n >= 2048 && rel_k < 2 * L) {
+                if (cayley_qselect_2vec<vtype, comparator>(arr + left, n)) {
+                    return;
+                }
+            }
+        }
     }
 
     type_t pivot = get_pivot<vtype, type_t>(arr, left, right);
@@ -604,10 +851,10 @@ X86_SIMD_SORT_INLINE void qselect_(type_t *arr,
     type_t rightmostValue = comparator::rightmost(smallest, biggest);
 
     if ((pivot != leftmostValue) && (pos < pivot_index))
-        qselect_<vtype, comparator>(
+        qselect_<vtype, comparator, type_t, false>(
                 arr, pos, left, pivot_index - 1, max_iters - 1);
     else if ((pivot != rightmostValue) && (pos >= pivot_index))
-        qselect_<vtype, comparator>(
+        qselect_<vtype, comparator, type_t, false>(
                 arr, pos, pivot_index, right, max_iters - 1);
 }
 

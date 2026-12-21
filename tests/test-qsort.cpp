@@ -712,6 +712,80 @@ TYPED_TEST_P(simdsort, test_qsort_leading_nans)
     }
 }
 
+TYPED_TEST_P(simdsort, test_small_k_streaming_select)
+{
+    for (auto type : this->arrtype) {
+        bool hasnan = is_nan_test(type);
+        for (size_t size : {1024, 1025, 2048, 2055, 4097}) {
+            std::vector<TypeParam> base = get_array<TypeParam>(type, size);
+            std::vector<TypeParam> sorted_asc = base;
+            std::vector<TypeParam> sorted_desc = base;
+#ifndef XSS_ASAN_CI_NOCHECK
+            std::sort(sorted_asc.begin(),
+                      sorted_asc.end(),
+                      compare_nan_end<TypeParam, std::less<TypeParam>>());
+            std::sort(sorted_desc.begin(),
+                      sorted_desc.end(),
+                      compare_nan_end<TypeParam, std::greater<TypeParam>>());
+#endif
+            for (size_t k : {0, 1, 5, 7, 8, 10, 15, 16, 31}) {
+                {
+                    std::vector<TypeParam> arr = base;
+                    x86simdsort::qselect(arr.data(), k, size, hasnan, false);
+#ifndef XSS_ASAN_CI_NOCHECK
+                    IS_ARR_PARTITIONED(arr, k, sorted_asc[k], type);
+#endif
+                }
+                {
+                    std::vector<TypeParam> arr = base;
+                    x86simdsort::qselect(arr.data(), k, size, hasnan, true);
+#ifndef XSS_ASAN_CI_NOCHECK
+                    IS_ARR_PARTITIONED(arr, k, sorted_desc[k], type, true);
+#endif
+                }
+                {
+                    std::vector<TypeParam> arr = base;
+                    x86simdsort::partial_qsort(
+                            arr.data(), k + 1, size, hasnan, false);
+#ifndef XSS_ASAN_CI_NOCHECK
+                    IS_ARR_PARTIALSORTED(arr, k + 1, sorted_asc, type);
+#endif
+                }
+                {
+                    std::vector<TypeParam> arr = base;
+                    x86simdsort::partial_qsort(
+                            arr.data(), k + 1, size, hasnan, true);
+#ifndef XSS_ASAN_CI_NOCHECK
+                    IS_ARR_PARTIALSORTED(arr, k + 1, sorted_desc, type);
+#endif
+                }
+            }
+        }
+    }
+
+    if constexpr (xss::fp::is_floating_point_v<TypeParam>) {
+        for (size_t size : {1025, 2055}) {
+            for (bool descending : {false, true}) {
+                for (size_t k : {5, 10, 16}) {
+                    std::vector<TypeParam> values(size);
+                    values[size / 2] = static_cast<TypeParam>(-0.0);
+                    values.back() = static_cast<TypeParam>(-0.0);
+                    x86simdsort::qselect(
+                            values.data(), k, size, false, descending);
+                    const auto negative_zeros = std::count_if(
+                            values.begin(), values.end(), [](TypeParam x) {
+                                return x == 0
+                                        && std::signbit(static_cast<double>(x));
+                            });
+                    EXPECT_EQ(negative_zeros, 2)
+                            << "size=" << size << ", k=" << k
+                            << ", descending=" << descending;
+                }
+            }
+        }
+    }
+}
+
 REGISTER_TYPED_TEST_SUITE_P(simdsort,
                             preserves_signed_zeros,
                             test_qsort_ascending,
@@ -732,6 +806,7 @@ REGISTER_TYPED_TEST_SUITE_P(simdsort,
                             test_qselect_leading_nans,
                             test_partial_qsort_ascending,
                             test_partial_qsort_descending,
+                            test_small_k_streaming_select,
                             test_comparator);
 
 using QSortTestTypes = testing::Types<uint16_t,
