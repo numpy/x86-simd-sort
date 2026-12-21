@@ -94,13 +94,36 @@
 
 #if defined(XSS_USE_OPENMP) && defined(_OPENMP)
 #define XSS_COMPILE_OPENMP
+#include <charconv>
+#include <cstdlib>
 #include <omp.h>
 
-// Limit the number of threads to 16: emperically determined, can be probably
-// better tuned at a later stage
+X86_SIMD_SORT_INLINE int xss_thread_limit(const char *value, int max_threads)
+{
+    constexpr int default_limit = 16;
+    if (value) {
+        int limit;
+        const char *end = value + std::strlen(value);
+        auto result = std::from_chars(value, end, limit);
+        if (result.ec == std::errc {} && result.ptr == end && limit > 0) {
+            return std::min(limit, max_threads);
+        }
+    }
+    return std::min(default_limit, max_threads);
+}
+
 X86_SIMD_SORT_INLINE int xss_get_num_threads()
 {
-    return std::min(16, (int)omp_get_max_threads());
+#ifdef _MSC_VER
+    char *value = nullptr;
+    _dupenv_s(&value, nullptr, "XSS_MAX_THREADS");
+    const int threads = xss_thread_limit(value, omp_get_max_threads());
+    std::free(value);
+    return threads;
+#else
+    const char *value = std::getenv("XSS_MAX_THREADS");
+    return xss_thread_limit(value, omp_get_max_threads());
+#endif
 }
 #endif
 

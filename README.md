@@ -101,10 +101,11 @@ enable it, set the `-Duse_openmp=true` flag when configuring Meson. If you are
 using only the static SIMD implementations, compile with `-fopenmp
 -DXSS_USE_OPENMP`.
 
-OpenMP-based parallel sorting routines are used for arrays larger than a
-specific threshold where threading makes sense. The number of threads is
-limited to a maximum of 16.  You can control the number of threads by setting
-the `OMP_NUM_THREADS` environment variable.
+For arrays large enough to sort in parallel, x86-simd-sort uses at most 16
+threads by default. Set `XSS_MAX_THREADS` to a positive integer to change
+this limit. Invalid values fall back to 16. The OpenMP thread limit still
+applies. For example, set both `OMP_NUM_THREADS=32` and `XSS_MAX_THREADS=32`
+to allow up to 32 threads.
 
 ## Using x86-simd-sort as a Meson subproject
 
