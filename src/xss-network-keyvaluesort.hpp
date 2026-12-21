@@ -2,6 +2,7 @@
 #define XSS_KEYVALUE_NETWORKS
 
 #include "xss-common-includes.h"
+#include "xss-network-qsort.hpp"
 
 template <typename vtype, typename maskType>
 typename vtype::opmask_t convert_int_to_mask(maskType mask)
@@ -71,6 +72,22 @@ X86_SIMD_SORT_INLINE reg_t1 cmp_merge(reg_t1 in1,
                                       opmask_t mask)
 {
     reg_t1 tmp_keys = cmp_merge<vtype1>(in1, in2, mask);
+    indexes1 = vtype2::mask_mov(
+            indexes2,
+            resize_mask<vtype1, vtype2>(vtype1::eq(tmp_keys, in1)),
+            indexes1);
+    return tmp_keys; // 0 -> min, 1 -> max
+}
+
+template <typename vtype1,
+          typename vtype2,
+          uint64_t hi_mask,
+          typename reg_t1 = typename vtype1::reg_t,
+          typename reg_t2 = typename vtype2::reg_t>
+X86_SIMD_SORT_INLINE reg_t1
+cmp_merge_imm(reg_t1 in1, reg_t1 in2, reg_t2 &indexes1, reg_t2 indexes2)
+{
+    reg_t1 tmp_keys = cmp_merge_imm<vtype1, hi_mask>(in1, in2);
     indexes1 = vtype2::mask_mov(
             indexes2,
             resize_mask<vtype1, vtype2>(vtype1::eq(tmp_keys, in1)),
@@ -148,7 +165,8 @@ template <typename keyType, typename valueType, int numVecs>
 X86_SIMD_SORT_INLINE void bitonic_merge_n_vec(typename keyType::reg_t *keys,
                                               typename valueType::reg_t *values)
 {
-    // Do the reverse part
+    // Do the reverse part (un-reversing after COEX keeps every comparator
+    // strictly forward so padded keyType::zmm_max() sentinels never move left)
     if constexpr (numVecs == 2) {
         keys[1] = keyType::reverse(keys[1]);
         values[1] = valueType::reverse(values[1]);
@@ -185,24 +203,184 @@ X86_SIMD_SORT_INLINE void bitonic_merge_n_vec(typename keyType::reg_t *keys,
     }
 }
 
-template <typename keyType, typename valueType, int numVecs, int numPer = 2>
-X86_SIMD_SORT_INLINE void
-bitonic_fullmerge_n_vec(typename keyType::reg_t *keys,
-                        typename valueType::reg_t *values)
+template <typename keyType, typename valueType>
+struct KVRegPair {
+    typename keyType::reg_t key;
+    typename valueType::reg_t val;
+};
+
+template <typename keyType, typename valueType>
+struct KVColComparator {
+    using pair_t = KVRegPair<keyType, valueType>;
+    X86_SIMD_SORT_FINLINE void COEX(pair_t &a, pair_t &b)
+    {
+        ::COEX<keyType, valueType>(a.key, b.key, a.val, b.val);
+    }
+};
+
+template <typename keyType,
+          typename valueType,
+          int numVecs,
+          int scale,
+          bool first = true>
+X86_SIMD_SORT_FINLINE void
+internal_merge_kv_n_vec(KVRegPair<keyType, valueType> *pairs)
 {
-    if constexpr (numPer > numVecs) {
-        UNUSED(keys);
-        UNUSED(values);
+    static_assert(numVecs >= 2 && (numVecs % 2) == 0,
+                  "internal_merge_kv_n_vec requires even numVecs >= 2");
+    using key_swizzle = typename keyType::swizzle_ops;
+    using val_swizzle = typename valueType::swizzle_ops;
+    if constexpr (scale <= 1) {
+        UNUSED(pairs);
         return;
     }
     else {
-        X86_SIMD_SORT_UNROLL_LOOP(64)
-        for (int i = 0; i < numVecs / numPer; i++) {
-            bitonic_merge_n_vec<keyType, valueType, numPer>(
-                    keys + i * numPer, values + i * numPer);
+        constexpr uint64_t hi_mask = standard_hi_mask(keyType::numlanes, scale);
+        if constexpr (first) {
+            // After lazy-reversal merge_substep_kv_n_vec, even vectors are in
+            // normal lane order and odd vectors are block-reversed at <scale>.
+            // Un-reversing odd vectors into in1 keeps every comparator strictly
+            // forward (0 extra shuffles) so padded zmm_max() sentinels stay >= N.
+            X86_SIMD_SORT_UNROLL_LOOP(64)
+            for (int i = 0; i < numVecs; i += 2) {
+                pairs[i].key = cmp_merge_imm<keyType, valueType, hi_mask>(
+                        pairs[i].key,
+                        key_swizzle::template reverse_n<keyType, scale>(
+                                pairs[i].key),
+                        pairs[i].val,
+                        val_swizzle::template reverse_n<valueType, scale>(
+                                pairs[i].val));
+            }
+            X86_SIMD_SORT_UNROLL_LOOP(64)
+            for (int i = 1; i < numVecs; i += 2) {
+                auto orig_val
+                        = val_swizzle::template reverse_n<valueType, scale>(
+                                pairs[i].val);
+                pairs[i].key = cmp_merge_imm<keyType, valueType, hi_mask>(
+                        key_swizzle::template reverse_n<keyType, scale>(
+                                pairs[i].key),
+                        pairs[i].key,
+                        orig_val,
+                        pairs[i].val);
+                pairs[i].val = orig_val;
+            }
         }
-        bitonic_fullmerge_n_vec<keyType, valueType, numVecs, numPer * 2>(
-                keys, values);
+        else {
+            X86_SIMD_SORT_UNROLL_LOOP(64)
+            for (int i = 0; i < numVecs; i++) {
+                pairs[i].key = cmp_merge_imm<keyType, valueType, hi_mask>(
+                        pairs[i].key,
+                        key_swizzle::template swap_n<keyType, scale>(
+                                pairs[i].key),
+                        pairs[i].val,
+                        val_swizzle::template swap_n<valueType, scale>(
+                                pairs[i].val));
+            }
+        }
+        internal_merge_kv_n_vec<keyType, valueType, numVecs, scale / 2, false>(
+                pairs);
+    }
+}
+
+template <typename keyType,
+          typename valueType,
+          int numVecs,
+          int scale,
+          bool is_rev = false>
+X86_SIMD_SORT_FINLINE void
+merge_substep_kv_n_vec(KVRegPair<keyType, valueType> *pairs)
+{
+    using key_swizzle = typename keyType::swizzle_ops;
+    using val_swizzle = typename valueType::swizzle_ops;
+    if constexpr (numVecs <= 1) {
+        UNUSED(pairs);
+        return;
+    }
+
+    if constexpr (is_rev) {
+        // All vectors are currently block-reversed: un-reverse lower half while
+        // keeping upper half reversed for strictly-forward COEX.
+        X86_SIMD_SORT_UNROLL_LOOP(64)
+        for (int i = 0; i < numVecs / 2; i++) {
+            pairs[i].key = key_swizzle::template reverse_n<keyType, scale>(
+                    pairs[i].key);
+            pairs[i].val = val_swizzle::template reverse_n<valueType, scale>(
+                    pairs[i].val);
+        }
+    }
+    else {
+        X86_SIMD_SORT_UNROLL_LOOP(64)
+        for (int i = numVecs / 2; i < numVecs; i++) {
+            pairs[i].key = key_swizzle::template reverse_n<keyType, scale>(
+                    pairs[i].key);
+            pairs[i].val = val_swizzle::template reverse_n<valueType, scale>(
+                    pairs[i].val);
+        }
+    }
+    X86_SIMD_SORT_UNROLL_LOOP(64)
+    for (int i = 0; i < numVecs / 2; i++) {
+        COEX<keyType, valueType>(pairs[i].key,
+                                 pairs[numVecs - 1 - i].key,
+                                 pairs[i].val,
+                                 pairs[numVecs - 1 - i].val);
+    }
+
+    merge_substep_kv_n_vec<keyType, valueType, numVecs / 2, scale, false>(
+            pairs);
+    merge_substep_kv_n_vec<keyType, valueType, numVecs / 2, scale, true>(
+            pairs + numVecs / 2);
+}
+
+template <typename keyType, typename valueType, int numVecs, int numPer = 2>
+X86_SIMD_SORT_FINLINE void merge_kv_n_vec(KVRegPair<keyType, valueType> *pairs)
+{
+    if constexpr (numPer > keyType::numlanes) {
+        UNUSED(pairs);
+        return;
+    }
+    else {
+        merge_substep_kv_n_vec<keyType, valueType, numVecs, numPer>(pairs);
+        internal_merge_kv_n_vec<keyType, valueType, numVecs, numPer>(pairs);
+        merge_kv_n_vec<keyType, valueType, numVecs, numPer * 2>(pairs);
+    }
+}
+
+template <typename keyType, typename valueType, int numVecs>
+X86_SIMD_SORT_FINLINE void sort_vectors_kv(typename keyType::reg_t *keys,
+                                           typename valueType::reg_t *vals)
+{
+    // Cap column-first tile size to half the architectural SIMD register file
+    // (16 pairs on 64-bit AVX-512, 8 on 64-bit AVX2, 4 on 32-bit x86).
+    constexpr int maxColVecs = (sizeof(void *) < 8)
+            ? 4
+            : ((keyType::vec_type == simd_type::AVX512) ? 16 : 8);
+
+    if constexpr (numVecs == 1) {
+        sort_vec_dispatch<keyType, valueType>(keys[0], vals[0]);
+    }
+    else if constexpr (numVecs <= maxColVecs) {
+        KVRegPair<keyType, valueType> pairs[numVecs];
+        X86_SIMD_SORT_UNROLL_LOOP(64)
+        for (int i = 0; i < numVecs; i++) {
+            pairs[i].key = keys[i];
+            pairs[i].val = vals[i];
+        }
+        bitonic_sort_n_vec<keyType,
+                           KVColComparator<keyType, valueType>,
+                           numVecs,
+                           KVRegPair<keyType, valueType>>(pairs);
+        merge_kv_n_vec<keyType, valueType, numVecs>(pairs);
+        X86_SIMD_SORT_UNROLL_LOOP(64)
+        for (int i = 0; i < numVecs; i++) {
+            keys[i] = pairs[i].key;
+            vals[i] = pairs[i].val;
+        }
+    }
+    else {
+        sort_vectors_kv<keyType, valueType, numVecs / 2>(keys, vals);
+        sort_vectors_kv<keyType, valueType, numVecs / 2>(keys + numVecs / 2,
+                                                         vals + numVecs / 2);
+        bitonic_merge_n_vec<keyType, valueType, numVecs>(keys, vals);
     }
 }
 
@@ -256,14 +434,7 @@ argsort_n_vec(const typename keyType::type_t *keys, arrsize_t *indices, int N)
                                            keys);
     }
 
-    // Sort each loaded vector
-    X86_SIMD_SORT_UNROLL_LOOP(64)
-    for (int i = 0; i < numVecs; i++) {
-        sort_vec_dispatch<keyType, indexType>(keyVecs[i], indexVecs[i]);
-    }
-
-    // Run the full merger
-    bitonic_fullmerge_n_vec<keyType, indexType, numVecs>(keyVecs, indexVecs);
+    sort_vectors_kv<keyType, indexType, numVecs>(keyVecs, indexVecs);
 
     // Unmasked part of the store
     X86_SIMD_SORT_UNROLL_LOOP(64)
@@ -326,14 +497,7 @@ X86_SIMD_SORT_INLINE void kvsort_n_vec(typename keyType::type_t *keys,
                 values + i * valueType::numlanes);
     }
 
-    // Sort each loaded vector
-    X86_SIMD_SORT_UNROLL_LOOP(64)
-    for (int i = 0; i < numVecs; i++) {
-        sort_vec_dispatch<keyType, valueType>(keyVecs[i], valueVecs[i]);
-    }
-
-    // Run the full merger
-    bitonic_fullmerge_n_vec<keyType, valueType, numVecs>(keyVecs, valueVecs);
+    sort_vectors_kv<keyType, valueType, numVecs>(keyVecs, valueVecs);
 
     // Unmasked part of the store
     X86_SIMD_SORT_UNROLL_LOOP(64)

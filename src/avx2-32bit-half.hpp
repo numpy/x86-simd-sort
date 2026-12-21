@@ -129,8 +129,7 @@ struct avx2_half_vector<int32_t> {
     }
     static reg_t reverse(reg_t ymm)
     {
-        const __m128i rev_index = _mm_set_epi32(NETWORK_REVERSE_4LANES);
-        return permutexvar(rev_index, ymm);
+        return shuffle<0b00011011>(ymm);
     }
     static type_t reducemax(reg_t v)
     {
@@ -287,8 +286,7 @@ struct avx2_half_vector<uint32_t> {
     }
     static reg_t reverse(reg_t ymm)
     {
-        const __m128i rev_index = _mm_set_epi32(NETWORK_REVERSE_4LANES);
-        return permutexvar(rev_index, ymm);
+        return shuffle<0b00011011>(ymm);
     }
     static type_t reducemax(reg_t v)
     {
@@ -460,8 +458,7 @@ struct avx2_half_vector<float> {
     }
     static reg_t reverse(reg_t ymm)
     {
-        const __m128i rev_index = _mm_set_epi32(NETWORK_REVERSE_4LANES);
-        return permutexvar(rev_index, ymm);
+        return shuffle<0b00011011>(ymm);
     }
     static type_t reducemax(reg_t v)
     {
@@ -558,6 +555,18 @@ struct avx2_32bit_half_swizzle_ops {
         }
 
         return vtype::cast_from(v1);
+    }
+
+    template <typename vtype, uint64_t mask>
+    X86_SIMD_SORT_INLINE typename vtype::reg_t
+    merge_mask(typename vtype::reg_t reg, typename vtype::reg_t other)
+    {
+        if constexpr (std::is_same_v<typename vtype::type_t, float>) {
+            return _mm_blend_ps(reg, other, static_cast<int>(mask));
+        }
+        else {
+            return _mm_blend_epi32(reg, other, static_cast<int>(mask));
+        }
     }
 };
 

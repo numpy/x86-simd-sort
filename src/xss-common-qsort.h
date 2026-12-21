@@ -152,8 +152,30 @@ template <typename vtype,
 X86_SIMD_SORT_INLINE reg_t cmp_merge(reg_t in1, reg_t in2, opmask_t mask)
 {
     reg_t min = vtype::min(in2, in1);
-    reg_t max = vtype::max(in2, in1);
-    return vtype::mask_mov(min, mask, max); // 0 -> min, 1 -> max
+    if constexpr (vtype::vec_type == simd_type::AVX512) {
+        return vtype::mask_max(min, mask, in2, in1); // 0 -> min, 1 -> max
+    }
+    else {
+        reg_t max = vtype::max(in2, in1);
+        return vtype::mask_mov(min, mask, max); // 0 -> min, 1 -> max
+    }
+}
+
+template <typename vtype,
+          uint64_t hi_mask,
+          typename reg_t = typename vtype::reg_t>
+X86_SIMD_SORT_INLINE reg_t cmp_merge_imm(reg_t in1, reg_t in2)
+{
+    reg_t min = vtype::min(in2, in1);
+    if constexpr (vtype::vec_type == simd_type::AVX512) {
+        const auto mask = static_cast<typename vtype::opmask_t>(hi_mask);
+        return vtype::mask_max(min, mask, in2, in1); // 0 -> min, 1 -> max
+    }
+    else {
+        reg_t max = vtype::max(in2, in1);
+        return vtype::swizzle_ops::template merge_mask<vtype, hi_mask>(min,
+                                                                       max);
+    }
 }
 
 template <typename vtype, typename type_t, typename reg_t>

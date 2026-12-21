@@ -99,6 +99,14 @@ struct zmm_vector<int32_t> {
     {
         return _mm512_max_epi32(x, y);
     }
+    static reg_t mask_min(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_min_epi32(src, k, x, y);
+    }
+    static reg_t mask_max(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_max_epi32(src, k, x, y);
+    }
     static reg_t permutexvar(__m512i idx, reg_t zmm)
     {
         return _mm512_permutexvar_epi32(idx, zmm);
@@ -285,6 +293,14 @@ struct zmm_vector<uint32_t> {
     static reg_t min(reg_t x, reg_t y)
     {
         return _mm512_min_epu32(x, y);
+    }
+    static reg_t mask_min(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_min_epu32(src, k, x, y);
+    }
+    static reg_t mask_max(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_max_epu32(src, k, x, y);
     }
     static reg_t permutexvar(__m512i idx, reg_t zmm)
     {
@@ -487,6 +503,14 @@ struct zmm_vector<float> {
     {
         return _mm512_min_ps(x, y);
     }
+    static reg_t mask_min(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_min_ps(src, k, x, y);
+    }
+    static reg_t mask_max(reg_t src, opmask_t k, reg_t x, reg_t y)
+    {
+        return _mm512_mask_max_ps(src, k, x, y);
+    }
     static reg_t permutexvar(__m512i idx, reg_t zmm)
     {
         return _mm512_permutexvar_ps(idx, zmm);
@@ -619,9 +643,7 @@ struct avx512_32bit_swizzle_ops {
 
         if constexpr (scale == 2) { return swap_n<vtype, 2>(reg); }
         else if constexpr (scale == 4) {
-            __m512i mask = _mm512_set_epi32(
-                    12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
-            v = _mm512_permutexvar_epi32(mask, v);
+            v = _mm512_shuffle_epi32(v, (_MM_PERM_ENUM)0b00011011);
         }
         else if constexpr (scale == 8) {
             __m512i mask = _mm512_set_epi32(
