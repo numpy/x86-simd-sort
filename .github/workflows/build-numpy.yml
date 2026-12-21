@@ -43,7 +43,7 @@ jobs:
 
     - uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c # v5.0.0
       with:
-        python-version: '3.12'
+        python-version: '3.15'
 
     - name: Setup Intel SDE
       uses: petarpetrovt/setup-sde@31aa4a8e85e109bef00f1d838613fcc6ec421271 # v5.0
@@ -120,7 +120,7 @@ jobs:
 
     - uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c # v5.0.0
       with:
-        python-version: '3.12'
+        python-version: '3.15'
 
     - name: Install NumPy dependencies
       working-directory: ${{ github.workspace }}/numpy
