@@ -46,9 +46,14 @@ static void scalarpartialsort(benchmark::State &state, Args &&...args)
     }
 }
 
+#define BENCH_PARTIAL_SORT(func, type) \
+    BENCH_PARTIAL(func, type) \
+    MY_BENCHMARK_CAPTURE(func, type, n100k_k5, 100000, 5); \
+    MY_BENCHMARK_CAPTURE(func, type, n100k_k10, 100000, 10);
+
 #define BENCH_BOTH_PARTIAL(type) \
-    BENCH_PARTIAL(simdpartialsort, type) \
-    BENCH_PARTIAL(scalarpartialsort, type)
+    BENCH_PARTIAL_SORT(simdpartialsort, type) \
+    BENCH_PARTIAL_SORT(scalarpartialsort, type)
 
 BENCH_BOTH_PARTIAL(uint64_t)
 BENCH_BOTH_PARTIAL(int64_t)
